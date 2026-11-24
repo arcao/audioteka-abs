@@ -105,6 +105,7 @@ class AudiotekaProvider {
   console.log(`[${requestId}] Search URL:`, searchUrl);
 
       const matches = [];
+      const seen = new Set();
       // Use prefix class selectors so hashed CSS-module suffixes (e.g. __FDajW)
       // keep working if they change. The old `.adtk-item` class was removed from the site.
       const $books = $('[class*="teaser_teaser__"]');
@@ -131,6 +132,10 @@ class AudiotekaProvider {
 
         // data-item-id is no longer present; derive id from the URL slug (ignore trailing slash)
         const id = $book.attr('data-item-id') || bookUrl.split('/').filter(Boolean).pop();
+
+        // Products only (/pl/audiobook/, /cz/audiokniha/), each once: teasers can repeat a product.
+        if (!/\/(audiobook|audiokniha)\//.test(bookUrl) || seen.has(bookUrl)) return;
+        seen.add(bookUrl);
 
         if (title && bookUrl && authors.length > 0) {
           matches.push({
@@ -183,348 +188,77 @@ class AudiotekaProvider {
     await Promise.all(workers);
     return results;
   }
-  async getFullMetadata(match) {
+  async getFullMetadata(match, requestId = 'req') {
     try {
-      // backward compatible when requestId is not passed
-      let requestId = 'req';
-      // if caller passed a requestId as second arg, it will be available in arguments
-      if (arguments.length >= 2 && arguments[1]) requestId = arguments[1];
       console.log(`[${requestId}] Fetching full metadata for: ${match.title}`);
-      const response = await axios.get(match.url);
-      const $ = cheerio.load(response.data);
-
-      // Debug: Log all table rows to see the actual structure
-  console.log(`[${requestId}] === DEBUG: All table rows ===`);
-      $('table tr').each((i, el) => {
-        const firstCell = $(el).find('td:first-child').text().trim();
-        const lastCell = $(el).find('td:last-child').text().trim();
-        console.log(`Row ${i}: "${firstCell}" -> "${lastCell}"`);
+      const response = await axios.get(match.url, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+          'Accept-Language': language === 'cz' ? 'cs-CZ' : 'pl-PL'
+        }
       });
+      const $ = cheerio.load(response.data);
+      const labels = detailLabels[language] || detailLabels.pl;
 
-      // Debug: Try different div structures for Czech site
-  console.log(`[${requestId}] === DEBUG: Trying different selectors ===`);
-  console.log(`[${requestId}] All tables count:`, $('table').length);
-  console.log(`[${requestId}] All tr count:`, $('tr').length);
-  console.log(`[${requestId}] All td count:`, $('td').length);
-      
-      // Debug: Look for different structures
-      console.log(`[${requestId}] === DEBUG: Looking for dt/dd structure ===`);
-      $('dt, dd').each((i, el) => {
-        console.log(`[${requestId}] dt/dd ${i}: "${$(el).text().trim()}"`);
-      });      // Get narrator - improved selectors for Czech site
-      let narrators = '';
-      if (language === 'cz') {
-        // Try multiple selector approaches for Czech site
-        let narratorCell = $('table tr').filter(function() {
-          const text = $(this).find('td:first-child').text().trim();
-          return text === 'Interpret' || text === 'Čte';
-        }).find('td:last-child');
-        
-        // Check if there are individual links for narrators
-        const narratorLinks = narratorCell.find('a');
-        if (narratorLinks.length > 0) {
-          narrators = narratorLinks.map((i, el) => $(el).text().trim()).get().join(', ');
-        } else {
-          narrators = narratorCell.text().trim();
-        }
-        
-        // Fallback: try dt/dd structure
-        if (!narrators) {
-          $('dt').each((i, el) => {
-            const text = $(el).text().trim();
-            if (text === 'Interpret' || text === 'Čte') {
-              const ddElement = $(el).next('dd');
-              const ddLinks = ddElement.find('a');
-              if (ddLinks.length > 0) {
-                narrators = ddLinks.map((i, el) => $(el).text().trim()).get().join(', ');
-              } else {
-                narrators = ddElement.text().trim();
-              }
-            }
-          });
-        }
-        
-        // Fallback: try div structure
-        if (!narrators) {
-          const narratorDiv = $('.product-detail-item').filter(function() {
-            return $(this).find('.label').text().trim() === 'Interpret' || 
-                   $(this).find('.label').text().trim() === 'Čte';
-          }).find('.value');
-          
-          const divLinks = narratorDiv.find('a');
-          if (divLinks.length > 0) {
-            narrators = divLinks.map((i, el) => $(el).text().trim()).get().join(', ');
-          } else {
-            narrators = narratorDiv.text().trim();
-          }
-        }
-        
-        // If we still have concatenated names without separators, try to add commas
-        if (narrators && !narrators.includes(',') && narrators.match(/[A-ZÁČĎÉĚÍŇÓŘŠŤÚŮÝŽ][a-záčďéěíňóřšťúůýž]+[A-ZÁČĎÉĚÍŇÓŘŠŤÚŮÝŽ]/)) {
-          // Split on capital letters that follow lowercase letters (indicating new names)
-          narrators = narrators.replace(/([a-záčďéěíňóřšťúůýž])([A-ZÁČĎÉĚÍŇÓŘŠŤÚŮÝŽ])/g, '$1, $2');
-        }
-        
-        console.log(`[${requestId}] Narrator extracted: "${narrators}"`);
-      } else {
-        // Polish site narrator extraction
-        let narratorCell = $('dt').filter(function() {
-          return $(this).text().trim() === 'Głosy';
-        }).next('dd');
-        
-        // Check if there are individual links for narrators
-        const narratorLinks = narratorCell.find('a');
-        if (narratorLinks.length > 0) {
-          narrators = narratorLinks.map((i, el) => $(el).text().trim()).get().join(', ');
-        } else {
-          narrators = narratorCell.text().trim();
-        }
-        
-        // Fallback: try table structure
-        if (!narrators) {
-          narrators = $('.product-table tr:contains("Głosy") td:last-child a')
-            .map((i, el) => $(el).text().trim())
-            .get()
-            .join(', ') || $('.product-table tr:contains("Głosy") td:last-child').text().trim();
-        }
-        
-        // If we still have concatenated names without separators, try to add commas
-        if (narrators && !narrators.includes(',') && narrators.match(/[A-ZĄĆĘŁŃÓŚŹŻ][a-ząćęłńóśźż]+[A-ZĄĆĘŁŃÓŚŹŻ]/)) {
-          // Split on capital letters that follow lowercase letters (indicating new names)
-          narrators = narrators.replace(/([a-ząćęłńóśźż])([A-ZĄĆĘŁŃÓŚŹŻ])/g, '$1, $2');
-        }
-        
-        console.log(`[${requestId}] Narrator extracted: "${narrators}"`);
+      // The product page renders its details list twice (mobile and desktop layouts), so every
+      // label appears twice: take the first matching <dt> only, or every value comes out doubled.
+      const cell = (names) => {
+        const $dt = $('dt').filter((i, el) => names.includes(cleanText($(el).text()))).first();
+        if ($dt.length) return $dt.next('dd');
+        // Older layouts: a table or label/value divs.
+        const $row = $('table tr').filter((i, el) => names.includes(cleanText($(el).find('td').first().text()))).first();
+        if ($row.length) return $row.find('td').last();
+        return $('.product-detail-item').filter((i, el) => names.includes(cleanText($(el).find('.label').text()))).first().find('.value');
+      };
+      const cellText = (names) => cleanText(cell(names).text());
+      const cellList = (names) => {
+        const $cell = cell(names);
+        const links = unique($cell.find('a').map((i, el) => cleanText($(el).text())).get());
+        if (links.length) return links;
+        const value = cleanText($cell.text());
+        return value ? [value] : [];
+      };
+
+      // The page also describes the product as JSON-LD (schema.org Product/Audiobook): a fallback.
+      const product = productJsonLd($);
+      const names = (value) => unique([].concat(value || []).map((n) => cleanText(typeof n === 'string' ? n : n && n.name)));
+
+      let narratorList = cellList(labels.narrator);
+      if (!narratorList.length) narratorList = names(product.readBy);
+      // A single text value with names run together ("Jan KowalskiAnna Nowak"): split before capitals.
+      if (narratorList.length === 1 && !cell(labels.narrator).find('a').length && !narratorList[0].includes(',')) {
+        narratorList = narratorList[0].replace(/(\p{Ll})(\p{Lu})/gu, '$1, $2').split(/\s*,\s*/);
       }
+      const narrators = unique(narratorList).join(', ');
 
-      // Get duration - improved selectors for Czech site
-      let durationStr = '';
-      if (language === 'cz') {
-        // Try multiple selector approaches for Czech site
-        durationStr = $('table tr').filter(function() {
-          const text = $(this).find('td:first-child').text().trim();
-          return text === 'Délka' || text === 'Stopáž';
-        }).find('td:last-child').text().trim();
-        
-        // Fallback: try dt/dd structure
-        if (!durationStr) {
-          $('dt').each((i, el) => {
-            const text = $(el).text().trim();
-            if (text === 'Délka' || text === 'Stopáž') {
-              durationStr = $(el).next('dd').text().trim();
-            }
-          });
-        }
-        
-        // Fallback: try div structure
-        if (!durationStr) {
-          durationStr = $('.product-detail-item').filter(function() {
-            return $(this).find('.label').text().trim() === 'Délka' || 
-                   $(this).find('.label').text().trim() === 'Stopáž';
-          }).find('.value').text().trim();
-        }
-        
-        console.log(`[${requestId}] Duration extracted: "${durationStr}"`);
-      } else {
-        // Polish site now uses dt/dd structure
-        durationStr = $('dt').filter(function() {
-          return $(this).text().trim() === 'Długość';
-        }).next('dd').text().trim();
+      const durationInMinutes = parseDuration(cellText(labels.duration)) ?? parseIsoDuration(product.duration);
 
-        // Fallback: old table structure
-        if (!durationStr) {
-          durationStr = $('.product-table tr:contains("Długość") td:last-child').text().trim();
-        }
+      const publisher = cellList(labels.publisher).join(', ') || names(product.brand).join(', ');
+      const type = cellText(labels.type);
 
-        console.log(`[${requestId}] Duration extracted: "${durationStr}"`);
-      }
+      let genres = cellList(labels.genres);
+      if (!genres.length) genres = names(product.genre);
 
-      const durationInMinutes = parseDuration(durationStr);
+      const authors = cellList(labels.author);
+      const productAuthors = names(product.author);
 
-      // Get publisher - improved selectors for Czech site
-      let publisher = '';
-      if (language === 'cz') {
-        // Try multiple selector approaches for Czech site
-        publisher = $('table tr').filter(function() {
-          const text = $(this).find('td:first-child').text().trim();
-          return text === 'Vydavatel' || text === 'Nakladatel';
-        }).find('td:last-child').text().trim();
-        
-        // Fallback: try dt/dd structure
-        if (!publisher) {
-          $('dt').each((i, el) => {
-            const text = $(el).text().trim();
-            if (text === 'Vydavatel' || text === 'Nakladatel') {
-              publisher = $(el).next('dd').text().trim();
-            }
-          });
-        }
-        
-        // Fallback: try div structure
-        if (!publisher) {
-          publisher = $('.product-detail-item').filter(function() {
-            return $(this).find('.label').text().trim() === 'Vydavatel' || 
-                   $(this).find('.label').text().trim() === 'Nakladatel';
-          }).find('.value').text().trim();
-        }
-        
-        console.log(`Publisher extracted: "${publisher}"`);
-      } else {
-        // Polish site now uses dt/dd structure
-        const publisherCell = $('dt').filter(function() {
-          return $(this).text().trim() === 'Wydawca';
-        }).next('dd');
-        publisher = publisherCell.find('a').first().text().trim() || publisherCell.text().trim();
-
-        // Fallback: old table structure
-        if (!publisher) {
-          publisher = $('.product-table tr:contains("Wydawca") td:last-child a').text().trim() ||
-                      $('.product-table tr:contains("Wydawca") td:last-child').text().trim();
-        }
-      }
-
-      // Get type - improved selectors for Czech site
-      let type = '';
-      if (language === 'cz') {
-        // Try multiple selector approaches for Czech site
-        type = $('table tr').filter(function() {
-          const text = $(this).find('td:first-child').text().trim();
-          return text === 'Typ';
-        }).find('td:last-child').text().trim();
-        
-        // Fallback: try dt/dd structure
-        if (!type) {
-          $('dt').each((i, el) => {
-            const text = $(el).text().trim();
-            if (text === 'Typ') {
-              type = $(el).next('dd').text().trim();
-            }
-          });
-        }
-        
-        // Fallback: try div structure
-        if (!type) {
-          type = $('.product-detail-item').filter(function() {
-            return $(this).find('.label').text().trim() === 'Typ';
-          }).find('.value').text().trim();
-        }
-        
-        console.log(`Type extracted: "${type}"`);
-      } else {
-        // Polish site now uses dt/dd structure
-        type = $('dt').filter(function() {
-          return $(this).text().trim() === 'Typ';
-        }).next('dd').text().trim();
-
-        // Fallback: old table structure
-        if (!type) {
-          type = $('.product-table tr:contains("Typ") td:last-child').text().trim();
-        }
-      }
-
-      // Get categories/genres - improved selectors for Czech site
-      let genres = [];
-      if (language === 'cz') {
-        // Try multiple selector approaches for Czech site
-        genres = $('table tr').filter(function() {
-          const text = $(this).find('td:first-child').text().trim();
-          return text === 'Kategorie' || text === 'Žánr';
-        }).find('td:last-child a')
-          .map((i, el) => $(el).text().trim())
-          .get();
-        
-        // Fallback: try dt/dd structure
-        if (genres.length === 0) {
-          $('dt').each((i, el) => {
-            const text = $(el).text().trim();
-            if (text === 'Kategorie' || text === 'Žánr') {
-              genres = $(el).next('dd').find('a')
-                .map((i, el) => $(el).text().trim())
-                .get();
-            }
-          });
-        }
-        
-        // Fallback: try div structure
-        if (genres.length === 0) {
-          genres = $('.product-detail-item').filter(function() {
-            return $(this).find('.label').text().trim() === 'Kategorie' || 
-                   $(this).find('.label').text().trim() === 'Žánr';
-          }).find('.value a')
-            .map((i, el) => $(el).text().trim())
-            .get();
-        }
-        
-        console.log(`Genres extracted: ${JSON.stringify(genres)}`);
-      } else {
-        // Polish site now uses dt/dd structure
-        const genresCell = $('dt').filter(function() {
-          return $(this).text().trim() === 'Kategoria';
-        }).next('dd');
-        genres = genresCell.find('a')
-          .map((i, el) => $(el).text().trim())
-          .get();
-        if (genres.length === 0) {
-          const genreText = genresCell.text().trim();
-          if (genreText) genres = [genreText];
-        }
-
-        // Fallback: old table structure
-        if (genres.length === 0) {
-          genres = $('.product-table tr:contains("Kategoria") td:last-child a')
-            .map((i, el) => $(el).text().trim())
-            .get();
-        }
-      }
-
-      // Get language - improved selectors for Czech site
-      const bookLanguage = language === 'cz' ? (() => {
-        // Try multiple selector approaches for Czech site
-        let lang = $('table tr').filter(function() {
-          const text = $(this).find('td:first-child').text().trim();
-          return text === 'Jazyk';
-        }).find('td:last-child').text().trim();
-        
-        // Fallback: try dt/dd structure
-        if (!lang) {
-          $('dt').each((i, el) => {
-            const text = $(el).text().trim();
-            if (text === 'Jazyk') {
-              lang = $(el).next('dd').text().trim();
-            }
-          });
-        }
-        
-        // Fallback: try div structure
-        if (!lang) {
-          lang = $('.product-detail-item').filter(function() {
-            return $(this).find('.label').text().trim() === 'Jazyk';
-          }).find('.value').text().trim();
-        }
-        
-        return lang;
-      })() : null;
-
-  console.log(`[${requestId}] Book language found: "${bookLanguage}"`);
+      const bookLanguage = cellText(labels.language) || (typeof product.inLanguage === 'string' ? product.inLanguage : '');
+      console.log(`[${requestId}] Book language found: "${bookLanguage}"`);
 
       // Filter out non-Czech books for Czech users
-      if (language === 'cz' && bookLanguage && !bookLanguage.toLowerCase().includes('čeština')) {
+      if (language === 'cz' && bookLanguage && !/čeština|^cz$|^cs$/i.test(bookLanguage)) {
         console.log(`[${requestId}] Filtering out ${match.title} - language is "${bookLanguage}", not Czech`);
         return null;
       }
 
-      // Get series information - updated selectors
-      const series = $('.collections_list__09q3I li a, .product-series a, .series-info a, .product-table tr:contains("Seria") td:last-child a')
-        .map((i, el) => $(el).text().trim())
-        .get();
+      // Collections the product is listed in (editorial lists, not series): kept as tags.
+      const tags = unique($('[class*="collections_list__"]').first().find('li a').map((i, el) => cleanText($(el).text())).get());
 
-      // Get rating - try multiple selectors for rating
-      const rating = parseFloat($('.StarIcon__Label-sc-6cf2a375-2, .rating-value, .product-rating .value, .rating .value').text().trim()) || 
-                     parseFloat($('[class*="rating"]').text().trim()) || null;
-      
-      // Get description with HTML - updated selectors for both sites
-      const descriptionHtml = $('.description_description__6gcfq, .product-description, .book-description, .product-desc').html();
-      
+      const rating = parseFloat(product.aggregateRating && product.aggregateRating.ratingValue) || match.rating || null;
+
+      // CSS-module class names carry a build hash (description_description__6gcfq): match the prefix.
+      const descriptionHtml = $('[class*="description_description__"], .product-description, .book-description, .product-desc').first().html();
+
       // Basic sanitization
       const sanitizedDescription = descriptionHtml
         ? descriptionHtml
@@ -536,18 +270,23 @@ class AudiotekaProvider {
       if (addAudiotekaLinkToDescription) {
         const audioTekaLink = `<a href="${match.url}">Audioteka link</a>`;
         description = `${audioTekaLink}<br><br>${sanitizedDescription}`;
-        console.log(`Audioteka link will be added to the description for ${match.title}`);
       }
 
-      // Get main cover image - updated selectors for both sites
-      const cover = cleanCoverUrl($('.product-top_cover__Pth8B, .product-cover img, .book-cover img, .product-image img').attr('src') || match.cover);
+      const productImage = [].concat(product.image || []).map((i) => (typeof i === 'string' ? i : i && i.url)).find(Boolean);
+      const cover = cleanCoverUrl(
+        $('img[class*="product-top_cover__"]').first().attr('src') ||
+        productImage ||
+        $('meta[property="og:image"]').attr('content') ||
+        match.cover
+      );
 
-      const languages = language === 'cz' 
-        ? ['czech'] 
+      const languages = language === 'cz'
+        ? ['czech']
         : ['polish'];
 
       const fullMetadata = {
         ...match,
+        authors: authors.length ? authors : productAuthors.length ? productAuthors : match.authors,
         cover,
         narrator: narrators,
         duration: durationInMinutes,
@@ -556,24 +295,75 @@ class AudiotekaProvider {
         type,
         genres,
         series: [],
-        tags: series,
+        tags,
         rating,
-        languages, 
+        languages,
         identifiers: {
           audioteka: match.id,
         },
       };
 
-        console.log(`[${requestId}] Full metadata for ${match.title}:`, JSON.stringify(fullMetadata, null, 2));
+      console.log(`[${requestId}] Metadata for ${match.title}: narrator "${narrators}", duration ${durationInMinutes}, genres ${JSON.stringify(genres)}`);
       return fullMetadata;
     } catch (error) {
-      // try to capture request-scoped info if available
-      let requestId = 'req';
-      if (arguments.length >= 2 && arguments[1]) requestId = arguments[1];
       console.error(`[${requestId}] Error fetching full metadata for ${match.title}:`, error.message, error.stack);
       return match;
     }
   }
+}
+
+// Labels of the product page's details list (<dt>Label</dt><dd>value</dd>).
+const detailLabels = {
+  pl: {
+    narrator: ['Głosy', 'Czyta', 'Lektor'],
+    duration: ['Długość'],
+    publisher: ['Wydawca'],
+    type: ['Typ'],
+    genres: ['Kategoria'],
+    language: ['Język'],
+    author: ['Autor'],
+  },
+  cz: {
+    narrator: ['Interpret', 'Čte'],
+    duration: ['Délka', 'Stopáž'],
+    publisher: ['Vydavatel', 'Nakladatel'],
+    type: ['Typ'],
+    genres: ['Kategorie', 'Žánr'],
+    language: ['Jazyk'],
+    author: ['Autor'],
+  },
+};
+
+function cleanText(value) {
+  return String(value || '').replace(/\s+/g, ' ').trim();
+}
+
+function unique(list) {
+  return [...new Set(list.filter(Boolean))];
+}
+
+// The page's schema.org Product/Audiobook node (the first JSON-LD node is Audioteka itself).
+function productJsonLd($) {
+  let found = {};
+  $('script[type="application/ld+json"]').each((i, el) => {
+    try {
+      const nodes = [].concat(JSON.parse($(el).html() || ''));
+      for (const node of nodes) {
+        const types = [].concat((node && node['@type']) || []);
+        if (types.some((t) => ['Audiobook', 'Product', 'Book'].includes(t))) found = node;
+      }
+    } catch (e) {
+      // Not JSON: skip
+    }
+  });
+  return found;
+}
+
+// ISO 8601 duration ("PT6H28M") in minutes.
+function parseIsoDuration(value) {
+  const m = typeof value === 'string' && value.match(/^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/);
+  if (!m || (!m[1] && !m[2] && !m[3])) return undefined;
+  return parseInt(m[1] || '0', 10) * 60 + parseInt(m[2] || '0', 10) + Math.round(parseInt(m[3] || '0', 10) / 60);
 }
 
 const provider = new AudiotekaProvider();

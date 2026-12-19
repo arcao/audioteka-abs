@@ -154,6 +154,30 @@ class AudiotekaProvider {
         }
       });
 
+      // LOCAL PATCH: Audioteka's search misses some titles that exist (e.g. "Analfabetka, ktera umela pocitat").
+      // Fallback: if no result has the queried title, try the slug derived from the title directly.
+      try {
+        const norm = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+        const slug = norm(query).replace(/ /g, "-");
+        if (slug && !matches.some((m) => norm(m.title) === norm(query))) {
+          const slugUrl = `${this.baseUrl}/${language === "cz" ? "cz" : "pl"}/${language === "cz" ? "audiokniha" : "audiobook"}/${slug}/`;
+          if (!matches.some((m) => m.url === slugUrl)) {
+            const r = await axios.get(slugUrl, { headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36" }, validateStatus: (st) => st === 200 });
+            const $p = cheerio.load(r.data);
+            const og = ($p('meta[property="og:title"]').attr("content") || "").replace(/\s*\|\s*Audioteka.*$/, "");
+            const idx = og.lastIndexOf(" - ");
+            const pTitle = idx > 0 ? og.slice(0, idx).trim() : og.trim();
+            const pAuthor = idx > 0 ? og.slice(idx + 3).trim() : "";
+            if (pTitle && norm(pTitle) === norm(query)) {
+              console.log(`[${requestId}] PATCH slug fallback hit: ${slugUrl}`);
+              matches.unshift({ id: slug, title: pTitle, authors: [pAuthor], url: slugUrl, cover: cleanCoverUrl($p('meta[property="og:image"]').attr("content")), rating: null, source: { id: this.id, description: this.name, link: this.baseUrl } });
+            }
+          }
+        }
+      } catch (e) {
+        console.log(`[${requestId}] PATCH slug fallback miss:`, e.message);
+      }
+
   // Fetch full metadata with limited concurrency to avoid overloading the site
   const fullMetadata = await this.mapWithConcurrency(matches, match => this.getFullMetadata(match, requestId), metadataConcurrency);
       
